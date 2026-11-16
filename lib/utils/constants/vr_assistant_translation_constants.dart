@@ -26,6 +26,8 @@ class VrAssistantTranslationConstants {
       'El proveedor de IA devolvió una respuesta vacía.';
   static const String errorActionNotAllowed =
       'La acción propuesta no está permitida en esta experiencia.';
+  static const String errorInvalidToolArguments =
+      'Los argumentos de la herramienta espacial no cumplen el esquema requerido.';
   static const String errorToolNotFound =
       'La herramienta espacial solicitada no está registrada.';
   static const String errorNeomageBridgeNotConfigured =
@@ -37,6 +39,8 @@ class VrAssistantTranslationConstants {
 
   static const String argErrorPositiveTimeouts =
       'Assistant timeouts must be positive.';
+  static const String argErrorPositiveMaxResponseBytes =
+      'Provider maxResponseBytes must be positive.';
   static const String argErrorPositiveCaptureTimeout =
       'Capture timeout must be positive.';
   static const String argErrorImageBytesAndMimeTogether =
@@ -50,6 +54,8 @@ class VrAssistantTranslationConstants {
   static const String argErrorContextFiniteValues =
       'Assistant context requires finite JSON-like values.';
   static const String argErrorToolNameEmpty = 'Tool name must not be empty.';
+  static const String argErrorUnsupportedToolSchema =
+      'Tool parameterSchema uses unsupported keywords or malformed constraints.';
   static const String argErrorEndpointEmpty =
       'Provider endpoint URL must not be empty.';
   static const String argErrorModelIdEmpty =

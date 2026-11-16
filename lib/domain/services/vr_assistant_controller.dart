@@ -14,10 +14,12 @@ import 'vr_assistant_tool_registry.dart';
 
 /// Owns one provider and bounds assistance outside the rendering frame loop.
 ///
-/// A timeout or [cancel] invalidates the result immediately. Because the
-/// provider interface cannot forcibly stop native work or network I/O, [busy]
-/// remains true until that real operation finishes; a second allocation/request
-/// is never started in the meantime. Dispose this controller with its host.
+/// A timeout or [cancel] invalidates the result immediately and invokes
+/// [VrCancellableAssistantProvider.abortInFlight] when supported by the
+/// underlying transport. For custom providers that cannot abort native work,
+/// [busy] remains true until that real operation finishes; a second
+/// allocation/request is never started in the meantime. Dispose this controller
+/// with its host.
 class VrAssistantController extends ChangeNotifier {
   VrAssistantController({
     required VrAssistantProvider provider,
@@ -46,14 +48,22 @@ class VrAssistantController extends ChangeNotifier {
   Timer? _operationTimer;
   int _generation = 0;
   bool _disposed = false;
+  bool _executingAction = false;
+  bool _lastActionExecuted = false;
   String _status = VrAssistantTranslationConstants.statusReady;
   VrAssistantState _state = VrAssistantState.idle;
   VrAssistantReply? _lastReply;
+  Set<String> _lastReplyAllowedActions = const <String>{};
 
   bool get busy => _operation != null;
+  bool get isExecutingAction => _executingAction;
   String get status => _status;
   VrAssistantState get state => _state;
   VrAssistantReply? get lastReply => _lastReply;
+
+  /// Unmodifiable action allowlist captured from the original
+  /// [VrAssistantContext] that produced [lastReply], or empty if none is active.
+  Set<String> get lastReplyAllowedActions => _lastReplyAllowedActions;
 
   /// Returns null on overlap, cancellation or disposal.
   ///
@@ -92,6 +102,8 @@ class VrAssistantController extends ChangeNotifier {
     );
     _operation = operation;
     _lastReply = null;
+    _lastReplyAllowedActions = const <String>{};
+    _lastActionExecuted = false;
     if (includeImage) {
       _status = VrAssistantTranslationConstants.statusCapturingView;
       _state = VrAssistantState.capturingContext;
@@ -100,37 +112,72 @@ class VrAssistantController extends ChangeNotifier {
       _state = VrAssistantState.thinking;
     }
     notifyListeners();
+    final requestScope = Set<String>.unmodifiable(context.allowedActions);
     final enrichedContext = toolRegistry != null
         ? toolRegistry!.enrichContext(context)
         : context;
     unawaited(
-      _perform(operation, prompt, enrichedContext, capture, includeImage),
+      _perform(
+        operation,
+        prompt,
+        enrichedContext,
+        requestScope,
+        capture,
+        includeImage,
+      ),
     );
     return operation.result.future;
   }
 
-  /// Executes the proposed action on [lastReply] through [toolRegistry] if
-  /// registered and allowed by [allowedActions].
+  /// Executes the proposed action on [lastReply] through [toolRegistry] within
+  /// the intersection of the original request's `context.allowedActions` and
+  /// optional [allowedActions].
+  ///
+  /// Rejects concurrent overlapping calls and prevents duplicate execution of
+  /// an already-executed [lastReply].
   Future<Object?> executeLastAction({Set<String>? allowedActions}) async {
     final reply = _lastReply;
     final registry = toolRegistry;
-    if (_disposed || reply == null || !reply.hasAction || registry == null) {
+    if (_disposed ||
+        busy ||
+        _executingAction ||
+        _lastActionExecuted ||
+        reply == null ||
+        reply.isError ||
+        !reply.hasAction ||
+        registry == null) {
       return null;
     }
+    final effectiveScope = allowedActions == null
+        ? _lastReplyAllowedActions
+        : Set<String>.unmodifiable(
+            _lastReplyAllowedActions.intersection(allowedActions),
+          );
+    _executingAction = true;
     _state = VrAssistantState.executingAction;
     _status = VrAssistantTranslationConstants.statusExecutingAction;
     notifyListeners();
     try {
       final result = await registry.executeReplyAction(
         reply,
-        allowedActions: allowedActions,
+        allowedActions: effectiveScope,
       );
+      if (identical(_lastReply, reply)) {
+        _lastActionExecuted = true;
+      }
       if (!_disposed) {
         _state = VrAssistantState.responding;
         _status = VrAssistantTranslationConstants.statusActionExecuted;
         notifyListeners();
       }
       return result;
+    } on FormatException {
+      if (!_disposed) {
+        _state = VrAssistantState.error;
+        _status = VrAssistantTranslationConstants.errorInvalidToolArguments;
+        notifyListeners();
+      }
+      rethrow;
     } catch (_) {
       if (!_disposed) {
         _state = VrAssistantState.error;
@@ -138,12 +185,16 @@ class VrAssistantController extends ChangeNotifier {
         notifyListeners();
       }
       rethrow;
+    } finally {
+      _executingAction = false;
     }
   }
 
   VrAssistantReply _reportInvalid(String message) {
     final reply = VrAssistantReply(text: message, isError: true);
     _lastReply = reply;
+    _lastReplyAllowedActions = const <String>{};
+    _lastActionExecuted = false;
     _status = message;
     _state = VrAssistantState.error;
     notifyListeners();
@@ -161,14 +212,19 @@ class VrAssistantController extends ChangeNotifier {
   void _armTimeout(
     ({int generation, Completer<VrAssistantReply?> result}) operation,
     Duration duration,
-    String message,
-  ) {
+    String message, {
+    bool abortProviderOnTimeout = false,
+  }) {
     _operationTimer?.cancel();
     _operationTimer = Timer(duration, () {
       if (!_current(operation)) return;
       _publish(operation, VrAssistantReply(text: message, isError: true));
       // _perform still owns the lock until the real asynchronous call resolves.
       _generation++;
+      if (abortProviderOnTimeout &&
+          _provider is VrCancellableAssistantProvider) {
+        _provider.abortInFlight();
+      }
     });
   }
 
@@ -176,6 +232,7 @@ class VrAssistantController extends ChangeNotifier {
     ({int generation, Completer<VrAssistantReply?> result}) operation,
     String text,
     VrAssistantContext context,
+    Set<String> requestAllowedActions,
     Future<Uint8List?> Function()? capture,
     bool includeImage,
   ) async {
@@ -223,6 +280,7 @@ class VrAssistantController extends ChangeNotifier {
         operation,
         requestTimeout,
         VrAssistantTranslationConstants.errorRequestTimeout,
+        abortProviderOnTimeout: true,
       );
       final reply = await _provider.respond(
         VrAssistantRequest(
@@ -233,7 +291,15 @@ class VrAssistantController extends ChangeNotifier {
         ),
       );
       _operationTimer?.cancel();
-      if (_current(operation)) _publish(operation, reply);
+      if (_current(operation)) {
+        _publish(
+          operation,
+          reply,
+          allowedActions: reply.isError
+              ? const <String>{}
+              : requestAllowedActions,
+        );
+      }
     } catch (_) {
       if (_current(operation)) {
         // Provider errors may contain credentials, prompts or image URLs.
@@ -257,10 +323,13 @@ class VrAssistantController extends ChangeNotifier {
 
   void _publish(
     ({int generation, Completer<VrAssistantReply?> result}) operation,
-    VrAssistantReply reply,
-  ) {
+    VrAssistantReply reply, {
+    Set<String> allowedActions = const <String>{},
+  }) {
     if (!_current(operation)) return;
     _lastReply = reply;
+    _lastReplyAllowedActions = reply.isError ? const <String>{} : allowedActions;
+    _lastActionExecuted = false;
     _status = reply.isError
         ? reply.text
         : VrAssistantTranslationConstants.statusReplyReady;
@@ -276,10 +345,15 @@ class VrAssistantController extends ChangeNotifier {
     final operation = _operation;
     _generation++;
     _operationTimer?.cancel();
+    if (operation != null && _provider is VrCancellableAssistantProvider) {
+      _provider.abortInFlight();
+    }
     if (operation != null && !operation.result.isCompleted) {
       operation.result.complete();
     }
     _lastReply = null;
+    _lastReplyAllowedActions = const <String>{};
+    _lastActionExecuted = false;
     _state = VrAssistantState.idle;
     _status = operation == null
         ? VrAssistantTranslationConstants.statusCancelled
@@ -293,9 +367,14 @@ class VrAssistantController extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _operationTimer?.cancel();
+    if (_provider is VrCancellableAssistantProvider) {
+      _provider.abortInFlight();
+    }
     final result = _operation?.result;
     if (result != null && !result.isCompleted) result.complete();
     _lastReply = null;
+    _lastReplyAllowedActions = const <String>{};
+    _lastActionExecuted = false;
     try {
       _provider.dispose();
     } finally {

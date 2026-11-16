@@ -4,6 +4,7 @@ class VrAssistantConstants {
   static const int maxPromptCharacters = 4000;
   static const int maxPromptBytes = 16000;
   static const int maxImageBytes = 4 * 1024 * 1024;
+  static const int defaultMaxProviderResponseBytes = 1024 * 1024;
   static const int maxContextEntries = 4096;
   static const int maxContextDepth = 12;
   static const double maxCaptureDimension = 768.0;
@@ -16,16 +17,7 @@ class VrAssistantConstants {
   static const String mimeJson = 'application/json';
   static const String mimeJsonUtf8 = 'application/json; charset=utf-8';
 
-  static const List<int> pngSignature = <int>[
-    137,
-    80,
-    78,
-    71,
-    13,
-    10,
-    26,
-    10,
-  ];
+  static const List<int> pngSignature = <int>[137, 80, 78, 71, 13, 10, 26, 10];
   static const List<int> jpegSignature = <int>[255, 216, 255];
 
   static const String defaultOpenAiEndpoint =
@@ -42,8 +34,7 @@ class VrAssistantConstants {
   static const String defaultAnthropicModel = 'claude-3-5-sonnet-latest';
   static const String defaultAnthropicVersion = '2023-06-01';
 
-  static const String defaultOllamaEndpoint =
-      'http://localhost:11434/api/chat';
+  static const String defaultOllamaEndpoint = 'http://localhost:11434/api/chat';
   static const String defaultOllamaModel = 'llama3.2';
 
   static const String defaultNeomageEndpoint = 'neomage://local/session';
@@ -123,8 +114,58 @@ class VrAssistantConstants {
   static const String keyTools = 'tools';
   static const String keySchemaType = 'type';
   static const String keySchemaTypeObject = 'object';
+  static const String keySchemaTypeString = 'string';
+  static const String keySchemaTypeNumber = 'number';
+  static const String keySchemaTypeInteger = 'integer';
+  static const String keySchemaTypeBoolean = 'boolean';
+  static const String keySchemaTypeArray = 'array';
+  static const String keySchemaTypeNull = 'null';
   static const String keySchemaProperties = 'properties';
   static const String keySchemaRequired = 'required';
+  static const String keySchemaAdditionalProperties = 'additionalProperties';
+  static const String keySchemaEnum = 'enum';
+  static const String keySchemaItems = 'items';
+  static const String keySchemaMinLength = 'minLength';
+  static const String keySchemaMaxLength = 'maxLength';
+  static const String keySchemaMinimum = 'minimum';
+  static const String keySchemaMaximum = 'maximum';
+  static const String keySchemaMinItems = 'minItems';
+  static const String keySchemaMaxItems = 'maxItems';
+
+  /// Closed subset of JSON Schema keywords supported and enforced by
+  /// `VrAssistantToolDefinition` and `VrAssistantToolRegistry`.
+  ///
+  /// Any keyword outside this set (such as `pattern`, `oneOf`, `anyOf`,
+  /// `allOf`, `not`, or `$ref`) is rejected fail-closed at tool definition time
+  /// and during argument validation rather than silently ignored.
+  static const Set<String> supportedSchemaKeywords = <String>{
+    keySchemaType,
+    keyTitle,
+    keyDescription,
+    keySchemaProperties,
+    keySchemaRequired,
+    keySchemaAdditionalProperties,
+    keySchemaEnum,
+    keySchemaItems,
+    keySchemaMinLength,
+    keySchemaMaxLength,
+    keySchemaMinimum,
+    keySchemaMaximum,
+    keySchemaMinItems,
+    keySchemaMaxItems,
+  };
+
+  /// Closed set of JSON Schema `type` discriminators supported by
+  /// `VrAssistantToolDefinition` and `VrAssistantToolRegistry`.
+  static const Set<String> supportedSchemaTypes = <String>{
+    keySchemaTypeObject,
+    keySchemaTypeString,
+    keySchemaTypeNumber,
+    keySchemaTypeInteger,
+    keySchemaTypeBoolean,
+    keySchemaTypeArray,
+    keySchemaTypeNull,
+  };
 
   static const String dataUriPrefix = 'data:';
   static const String dataUriBase64Separator = ';base64,';
@@ -140,6 +181,7 @@ class VrAssistantConstants {
 
   static const String contextHeaderPrefix = 'Spatial Context: ';
   static const String allowedActionsHeaderPrefix = 'Allowed Spatial Actions: ';
-  static const String registeredToolsHeaderPrefix = 'Registered Spatial Tools: ';
+  static const String registeredToolsHeaderPrefix =
+      'Registered Spatial Tools: ';
   static const String userPromptHeaderPrefix = 'User Question: ';
 }

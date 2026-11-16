@@ -1,5 +1,6 @@
-## 1.0.0
+## 1.0.0 - 2026-11-06
 
+- Enforce fail-closed action allowlists (`empty => []`), strict intersection in `VrAssistantToolRegistry.enrichContext`, recursive `parameterSchema` argument validation, immutable per-reply action scopes with replay prevention in `VrAssistantController`, and bounded HTTP response streaming (`maxResponseBytes = 1 MiB`) with active socket cancellation (`VrCancellableAssistantProvider`) in `VrUniversalAiProvider` (`A04`, `A10`).
 - First stable release of `vrlizate_assistant` for Open Neom VRlizate SDK v1.0.0.
 - Adopted strict Open Neom modular architecture (`utils/constants`, `utils/enums`, `domain/models`, `domain/services`, `data/providers`, `ui`) with one declaration per file and backward-compatible `lib/src/` barrel exports.
 - Added `VrUniversalAiProvider` and `VrAiProviderConfig` with presets for OpenAI-compatible APIs (OpenAI, Groq, DeepSeek), Google Gemini, Anthropic Claude, and Ollama, including multimodal base64 scene snapshot support.

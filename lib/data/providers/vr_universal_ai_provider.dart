@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../../domain/models/vr_ai_provider_config.dart';
 import '../../domain/models/vr_assistant_reply.dart';
@@ -12,6 +14,14 @@ import '../../utils/constants/vr_assistant_translation_constants.dart';
 import '../../utils/enums/vr_ai_provider_type.dart';
 
 /// Injectable HTTP transport signature for testing or custom host proxies.
+///
+/// Note: Unlike the built-in [HttpClient] path (which aborts sockets and counts
+/// bytes while streaming), an injected [VrAiHttpHandler] returns a materialized
+/// `(statusCode, body)` record. [VrUniversalAiProvider] still enforces
+/// `httpTimeout`, immediate caller unblocking on `abortInFlight()` / `dispose()`,
+/// and post-response UTF-8 `maxResponseBytes` validation before JSON parsing,
+/// and invokes `onAbortCustomHttp` (when supplied) so a custom host adapter can
+/// tear down its own underlying transport.
 typedef VrAiHttpHandler =
     Future<({int statusCode, String body})> Function(
       Uri uri,
@@ -21,21 +31,44 @@ typedef VrAiHttpHandler =
 
 /// Ready-to-use universal AI provider supporting OpenAI-compatible APIs
 /// (OpenAI, Groq, DeepSeek, etc.), Google Gemini, Anthropic Claude, and Ollama.
-class VrUniversalAiProvider implements VrAssistantProvider {
+class VrUniversalAiProvider implements VrCancellableAssistantProvider {
   VrUniversalAiProvider({
     required this.config,
     this.toolRegistry,
     VrAiHttpHandler? httpHandler,
+    void Function()? onAbortCustomHttp,
     HttpClient? httpClient,
+    this.maxResponseBytes =
+        VrAssistantConstants.defaultMaxProviderResponseBytes,
+    this.httpTimeout = VrAssistantConstants.defaultRequestTimeout,
   }) : _httpHandler = httpHandler,
+       _onAbortCustomHttp = onAbortCustomHttp,
        _httpClient = httpHandler == null ? (httpClient ?? HttpClient()) : null,
-       _ownsHttpClient = httpHandler == null && httpClient == null;
+       _ownsHttpClient = httpHandler == null && httpClient == null {
+    if (maxResponseBytes <= 0) {
+      throw ArgumentError(
+        VrAssistantTranslationConstants.argErrorPositiveMaxResponseBytes,
+      );
+    }
+    if (httpTimeout <= Duration.zero) {
+      throw ArgumentError(
+        VrAssistantTranslationConstants.argErrorPositiveTimeouts,
+      );
+    }
+    if (_ownsHttpClient) {
+      _httpClient!.connectionTimeout = httpTimeout;
+    }
+  }
 
   final VrAiProviderConfig config;
   final VrAssistantToolRegistry? toolRegistry;
+  final int maxResponseBytes;
+  final Duration httpTimeout;
   final VrAiHttpHandler? _httpHandler;
+  final void Function()? _onAbortCustomHttp;
   final HttpClient? _httpClient;
   final bool _ownsHttpClient;
+  final Set<_InFlightHttpCall> _inFlightCalls = <_InFlightHttpCall>{};
   bool _disposed = false;
 
   @override
@@ -54,7 +87,7 @@ class VrUniversalAiProvider implements VrAssistantProvider {
       final encodedBody = jsonEncode(payload);
 
       final response = _httpHandler != null
-          ? await _httpHandler(uri, headers, encodedBody)
+          ? await _sendWithCustomHandler(uri, headers, encodedBody)
           : await _sendWithHttpClient(uri, headers, encodedBody);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -524,28 +557,238 @@ class VrUniversalAiProvider implements VrAssistantProvider {
     return const <String, Object?>{};
   }
 
+  Future<({int statusCode, String body})> _sendWithCustomHandler(
+    Uri uri,
+    Map<String, String> headers,
+    String body,
+  ) async {
+    final handler = _httpHandler!;
+    final call = _InFlightHttpCall();
+    if (_onAbortCustomHttp != null) {
+      call.onAbort(() {
+        try {
+          _onAbortCustomHttp();
+        } catch (_) {}
+      });
+    }
+    _inFlightCalls.add(call);
+    final deadline = Timer(httpTimeout, call.abort);
+
+    try {
+      final response = await _raceWithCancel<({int statusCode, String body})>(
+        Future<({int statusCode, String body})>.sync(
+          () => handler(uri, headers, body),
+        ),
+        call,
+      );
+      if (utf8.encode(response.body).length > maxResponseBytes) {
+        call.abort();
+        throw const HttpException(
+          'Provider response exceeds maxResponseBytes.',
+        );
+      }
+      return response;
+    } finally {
+      deadline.cancel();
+      _inFlightCalls.remove(call);
+    }
+  }
+
   Future<({int statusCode, String body})> _sendWithHttpClient(
     Uri uri,
     Map<String, String> headers,
     String body,
   ) async {
     final client = _httpClient!;
-    final httpRequest = await client.postUrl(uri);
-    headers.forEach(httpRequest.headers.set);
-    final payloadBytes = utf8.encode(body);
-    httpRequest.contentLength = payloadBytes.length;
-    httpRequest.add(payloadBytes);
-    final httpResponse = await httpRequest.close();
-    final responseBody = await utf8.decodeStream(httpResponse);
-    return (statusCode: httpResponse.statusCode, body: responseBody);
+    final call = _InFlightHttpCall();
+    _inFlightCalls.add(call);
+    final deadline = Timer(httpTimeout, call.abort);
+
+    try {
+      final httpRequest = await _raceWithCancel<HttpClientRequest>(
+        client.postUrl(uri),
+        call,
+      );
+      call.attachRequest(httpRequest);
+      headers.forEach(httpRequest.headers.set);
+      final payloadBytes = utf8.encode(body);
+      httpRequest.contentLength = payloadBytes.length;
+      httpRequest.add(payloadBytes);
+
+      final httpResponse = await _raceWithCancel<HttpClientResponse>(
+        httpRequest.close(),
+        call,
+      );
+      if (httpResponse.contentLength > maxResponseBytes) {
+        call.abort();
+        throw const HttpException(
+          'Provider response exceeds maxResponseBytes.',
+        );
+      }
+
+      final responseBytes = await _readBoundedBytes(httpResponse, call);
+      final responseBody = utf8.decode(responseBytes);
+      return (statusCode: httpResponse.statusCode, body: responseBody);
+    } finally {
+      deadline.cancel();
+      _inFlightCalls.remove(call);
+    }
+  }
+
+  Future<T> _raceWithCancel<T>(Future<T> operation, _InFlightHttpCall call) {
+    if (call.isAborted) {
+      unawaited(operation.then<void>((_) {}, onError: (_) {}));
+      return Future<T>.error(
+        const HttpException('Provider HTTP call aborted.'),
+      );
+    }
+    final completer = Completer<T>();
+    call.onAbort(() {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          const HttpException('Provider HTTP call aborted.'),
+        );
+      }
+    });
+    operation.then(
+      (value) {
+        if (!completer.isCompleted) {
+          completer.complete(value);
+        } else if (value is HttpClientRequest) {
+          try {
+            value.abort();
+          } catch (_) {}
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return completer.future;
+  }
+
+  Future<Uint8List> _readBoundedBytes(
+    HttpClientResponse response,
+    _InFlightHttpCall call,
+  ) {
+    if (call.isAborted) {
+      return Future<Uint8List>.error(
+        const HttpException('Provider HTTP call aborted.'),
+      );
+    }
+    final completer = Completer<Uint8List>();
+    final builder = BytesBuilder(copy: false);
+    late final StreamSubscription<List<int>> sub;
+
+    void fail(Object error, [StackTrace? stackTrace]) {
+      if (completer.isCompleted) return;
+      completer.completeError(error, stackTrace ?? StackTrace.current);
+    }
+
+    call.onAbort(() {
+      fail(const HttpException('Provider HTTP call aborted.'));
+    });
+
+    sub = response.listen(
+      (chunk) {
+        if (completer.isCompleted) return;
+        if (builder.length + chunk.length > maxResponseBytes) {
+          call.abort();
+          fail(
+            const HttpException('Provider response exceeds maxResponseBytes.'),
+          );
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        fail(error, stackTrace);
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.complete(builder.takeBytes());
+        }
+      },
+      cancelOnError: true,
+    );
+    call.attachSubscription(sub);
+    return completer.future;
+  }
+
+  @override
+  void abortInFlight() {
+    if (_inFlightCalls.isEmpty) return;
+    final active = _inFlightCalls.toList(growable: false);
+    _inFlightCalls.clear();
+    for (final call in active) {
+      call.abort();
+    }
   }
 
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    abortInFlight();
     if (_ownsHttpClient) {
       _httpClient?.close(force: true);
+    }
+  }
+}
+
+final class _InFlightHttpCall {
+  HttpClientRequest? _request;
+  StreamSubscription<List<int>>? _subscription;
+  final List<void Function()> _abortCallbacks = <void Function()>[];
+  bool _aborted = false;
+
+  bool get isAborted => _aborted;
+
+  void attachRequest(HttpClientRequest request) {
+    _request = request;
+    if (_aborted) {
+      try {
+        request.abort();
+      } catch (_) {}
+    }
+  }
+
+  void attachSubscription(StreamSubscription<List<int>> subscription) {
+    _subscription = subscription;
+    if (_aborted) {
+      unawaited(subscription.cancel().catchError((_) {}));
+    }
+  }
+
+  void onAbort(void Function() callback) {
+    if (_aborted) {
+      callback();
+    } else {
+      _abortCallbacks.add(callback);
+    }
+  }
+
+  void abort() {
+    if (_aborted) return;
+    _aborted = true;
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
+    final req = _request;
+    _request = null;
+    if (req != null) {
+      try {
+        req.abort();
+      } catch (_) {}
+    }
+    final callbacks = List<void Function()>.of(_abortCallbacks);
+    _abortCallbacks.clear();
+    for (final cb in callbacks) {
+      cb();
     }
   }
 }

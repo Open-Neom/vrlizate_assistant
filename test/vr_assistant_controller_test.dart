@@ -237,4 +237,99 @@ void main() {
     expect(provider.disposals, 1);
     expect(await controller.ask('Después', context: _context()), isNull);
   });
+
+  test(
+    'executeLastAction enforces original request scope, intersects caller scope, and prevents concurrent/repeat execution (A04)',
+    () async {
+      var publishCalls = 0;
+      var openCalls = 0;
+      final gate = Completer<void>();
+      final registry = VrAssistantToolRegistry(
+        initialTools: <VrAssistantToolDefinition>[
+          VrAssistantToolDefinition(
+            name: 'openRoom',
+            description: 'Open room',
+            parameterSchema: const <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'room': <String, Object?>{'type': 'string'},
+              },
+              'required': <String>['room'],
+            },
+            handler: (args) async {
+              openCalls++;
+              await gate.future;
+              return 'opened:${args['room']}';
+            },
+          ),
+          VrAssistantToolDefinition(
+            name: 'publishPost',
+            description: 'Publish social post',
+            parameterSchema: const <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'text': <String, Object?>{'type': 'string'},
+              },
+              'required': <String>['text'],
+            },
+            handler: (args) {
+              publishCalls++;
+              return args['text'];
+            },
+          ),
+        ],
+      );
+      final provider = _Provider();
+      final controller = VrAssistantController(
+        provider: provider,
+        toolRegistry: registry,
+      );
+      addTearDown(controller.dispose);
+
+      // 1. Query with {'openRoom'} receives unauthorized 'publishPost' proposal:
+      //    neither default executeLastAction() nor widened allowedActions can execute it.
+      final pending1 = controller.ask('Publica algo', context: _context());
+      expect(provider.requests.single.context.allowedActions, {'openRoom'});
+      provider.pending.single.complete(
+        VrAssistantReply(
+          text: 'Publicando',
+          action: 'publishPost',
+          arguments: const <String, Object?>{'text': 'hola'},
+        ),
+      );
+      await pending1;
+      expect(controller.lastReplyAllowedActions, const <String>{'openRoom'});
+      await expectLater(controller.executeLastAction(), throwsStateError);
+      await expectLater(
+        controller.executeLastAction(
+          allowedActions: const <String>{'openRoom', 'publishPost'},
+        ),
+        throwsStateError,
+      );
+      expect(publishCalls, 0);
+
+      // 2. Valid 'openRoom' reply: concurrent executeLastAction() calls run handler ONCE,
+      //    and subsequent replay returns null without re-invoking the handler.
+      final pending2 = controller.ask('Ir al cine', context: _context());
+      provider.pending.last.complete(
+        VrAssistantReply(
+          text: 'Abriendo cine',
+          action: 'openRoom',
+          arguments: const <String, Object?>{'room': 'cinema'},
+        ),
+      );
+      await pending2;
+
+      final firstExec = controller.executeLastAction();
+      final overlappingExec = controller.executeLastAction();
+      expect(await overlappingExec, isNull);
+      gate.complete();
+      expect(await firstExec, 'opened:cinema');
+      expect(openCalls, 1);
+
+      // Replay after completion is suppressed.
+      expect(await controller.executeLastAction(), isNull);
+      expect(openCalls, 1);
+    },
+  );
 }
