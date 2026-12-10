@@ -3,6 +3,13 @@ description: Contextual spatial AI assistance, local viewport snapshots, tool re
 version: 1.0.0
 homepage: https://github.com/Open-Neom/vrlizate_assistant
 repository: https://github.com/Open-Neom/vrlizate_assistant
+issue_tracker: https://github.com/Open-Neom/vrlizate_assistant/issues
+topics:
+  - vr
+  - virtual-reality
+  - ai
+  - assistant
+  - flutter
 
 environment:
   sdk: ^3.10.8
