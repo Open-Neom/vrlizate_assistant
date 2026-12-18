@@ -11,6 +11,7 @@ import '../models/vr_assistant_reply.dart';
 import '../models/vr_assistant_request.dart';
 import 'vr_assistant_provider.dart';
 import 'vr_assistant_tool_registry.dart';
+import 'package:vrlizate_commons/vrlizate_commons.dart' show VrSintReactiveMixin;
 
 /// Owns one provider and bounds assistance outside the rendering frame loop.
 ///
@@ -20,7 +21,7 @@ import 'vr_assistant_tool_registry.dart';
 /// [busy] remains true until that real operation finishes; a second
 /// allocation/request is never started in the meantime. Dispose this controller
 /// with its host.
-class VrAssistantController extends ChangeNotifier {
+class VrAssistantController extends ChangeNotifier with VrSintReactiveMixin {
   VrAssistantController({
     required VrAssistantProvider provider,
     this.toolRegistry,

@@ -1,3 +1,6 @@
+import 'package:sint/sint.dart';
+import 'package:vrlizate_commons/vrlizate_commons.dart';
+
 class VrAssistantTranslationConstants {
   const VrAssistantTranslationConstants._();
 
@@ -65,4 +68,65 @@ class VrAssistantTranslationConstants {
 
   static String promptLengthError(int maxCharacters) =>
       '$errorInvalidPromptPrefix$maxCharacters$errorInvalidPromptSuffix';
+
+  static const Map<String, String> esTranslations = <String, String>{
+    statusReady: statusReady,
+    statusCapturingView: statusCapturingView,
+    statusConsultingAssistant: statusConsultingAssistant,
+    statusReplyReady: statusReplyReady,
+    statusCancelled: statusCancelled,
+    statusCancellingInFlight: statusCancellingInFlight,
+    statusExecutingAction: statusExecutingAction,
+    statusActionExecuted: statusActionExecuted,
+    errorNoCaptureAvailable: errorNoCaptureAvailable,
+    errorCaptureTimeout: errorCaptureTimeout,
+    errorInvalidCapture: errorInvalidCapture,
+    errorCaptureFormat: errorCaptureFormat,
+    errorRequestTimeout: errorRequestTimeout,
+    errorRequestFailed: errorRequestFailed,
+    errorEmptyProviderReply: errorEmptyProviderReply,
+    errorActionNotAllowed: errorActionNotAllowed,
+    errorInvalidToolArguments: errorInvalidToolArguments,
+    errorToolNotFound: errorToolNotFound,
+    errorNeomageBridgeNotConfigured: errorNeomageBridgeNotConfigured,
+  };
+
+  static const Map<String, String> enTranslations = <String, String>{
+    statusReady: 'Ready',
+    statusCapturingView: 'Capturing view…',
+    statusConsultingAssistant: 'Consulting assistant…',
+    statusReplyReady: 'Reply ready',
+    statusCancelled: 'Cancelled',
+    statusCancellingInFlight: 'Cancelled. Finishing request…',
+    statusExecutingAction: 'Executing spatial action…',
+    statusActionExecuted: 'Action executed',
+    errorNoCaptureAvailable: 'No view capture available in this experience.',
+    errorCaptureTimeout:
+        'Capture timed out. Wait for it to finish before retrying.',
+    errorInvalidCapture: 'Could not capture a valid frame from this experience.',
+    errorCaptureFormat: 'Capture must be PNG or JPEG.',
+    errorRequestTimeout:
+        'The assistant timed out. Wait for it to finish before retrying.',
+    errorRequestFailed: 'Could not complete the request. Please try again.',
+    errorEmptyProviderReply: 'The AI provider returned an empty response.',
+    errorActionNotAllowed:
+        'The proposed action is not allowed in this experience.',
+    errorInvalidToolArguments:
+        'Spatial tool arguments do not match the required schema.',
+    errorToolNotFound: 'The requested spatial tool is not registered.',
+    errorNeomageBridgeNotConfigured: 'The Neomage bridge is not configured.',
+  };
+
+  static void registerTranslations() {
+    VrTranslationRegistry.registerModule(
+      moduleId: 'vrlizate_assistant',
+      es: esTranslations,
+      en: enTranslations,
+    );
+  }
+
+  static String localized(String key) {
+    registerTranslations();
+    return key.tr;
+  }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:vrlizate_commons/vrlizate_commons.dart' show VrSintReactiveMixin;
 
 /// Stable failure categories; native messages are never displayed verbatim.
 enum VrAssistantSpeechFailure {
@@ -105,7 +106,7 @@ class _SilentSpeechOutput implements VrAssistantSpeechOutput {
 }
 
 /// One user-initiated listening turn at a time; never starts a wake-word loop.
-class VrAssistantVoice extends ChangeNotifier {
+class VrAssistantVoice extends ChangeNotifier with VrSintReactiveMixin {
   VrAssistantVoice({
     VrAssistantSpeechInput? input,
     VrAssistantSpeechOutput? output,
