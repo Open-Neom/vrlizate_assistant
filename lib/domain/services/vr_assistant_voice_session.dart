@@ -115,7 +115,9 @@ class VrAssistantVoice extends ChangeNotifier {
            defaultInputFactory?.call() ??
            const _UnavailableSpeechInput(),
        _output =
-           output ?? defaultOutputFactory?.call() ?? const _SilentSpeechOutput(),
+           output ??
+           defaultOutputFactory?.call() ??
+           const _SilentSpeechOutput(),
        _listenTimeout = listenTimeout > const Duration(seconds: 20)
            ? const Duration(seconds: 20)
            : listenTimeout > Duration.zero
@@ -143,7 +145,10 @@ class VrAssistantVoice extends ChangeNotifier {
   String get status => _status;
   String get transcript => _transcript;
 
-  Future<bool> startListening({required void Function(String) onFinal}) async {
+  Future<bool> startListening({
+    required void Function(String) onFinal,
+    String language = 'es',
+  }) async {
     if (_disposed) return false;
     final generation = ++_generation;
     _deadline?.cancel();
@@ -178,7 +183,7 @@ class VrAssistantVoice extends ChangeNotifier {
         );
       });
       await _input.start(
-        localeId: _spanishLocale(locales),
+        localeId: _preferredLocale(locales, language),
         timeout: _listenTimeout,
         onResult: (text, isFinal) {
           if (!_isCurrent(generation) || !_listening) return;
@@ -304,12 +309,16 @@ class VrAssistantVoice extends ChangeNotifier {
     }
   }
 
-  static String? _spanishLocale(List<String> locales) {
+  static String? _preferredLocale(List<String> locales, String language) {
+    final code = language.split(RegExp('[-_]')).first.toLowerCase();
+    final preferred = code == 'en' ? 'en_us' : 'es_mx';
     for (final locale in locales) {
-      if (locale.replaceAll('-', '_').toLowerCase() == 'es_mx') return locale;
+      if (locale.replaceAll('-', '_').toLowerCase() == preferred) return locale;
     }
     for (final locale in locales) {
-      if (locale.toLowerCase().startsWith('es')) return locale;
+      if (locale.toLowerCase().split(RegExp('[-_]')).first == code) {
+        return locale;
+      }
     }
     return null;
   }
